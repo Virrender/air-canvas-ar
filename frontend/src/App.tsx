@@ -1,5 +1,21 @@
 import './App.css'
+import {useRef} from 'react'
+import {useEffect} from 'react'
+
+
 function App() {
+
+  const videoRef = useRef<HTMLVideoElement>(null)
+
+  useEffect(() => {
+    if (videoRef.current) {
+      console.log(videoRef.current);
+    
+      console.log(videoRef.current.offsetWidth); // OK in effect
+    }
+  });
+
+
  return (
   <main className="app-shell">
     <header className="topbar">
@@ -16,7 +32,7 @@ function App() {
       <section className="studio">
         <h2>Camera Preview</h2>
         <div className="camera-stage">
-          Camera feed will appear here.
+          <video ref={videoRef} autoPlay playsInline muted />
         </div>
       </section>
     </div>
