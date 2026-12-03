@@ -1,5 +1,13 @@
 import './App.css'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef } from 'react'
+import {
+  CAMERA_ENDED_MESSAGE,
+  CAMERA_UNAVAILABLE_MESSAGE,
+  cameraReducer,
+  getCameraErrorMessage,
+  hasGetUserMedia,
+  initialCameraState,
+} from './cameraState'
 
 function stopStreamTracks(stream: MediaStream) {
   const tracks = stream.getTracks()
@@ -11,16 +19,22 @@ function stopStreamTracks(stream: MediaStream) {
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
+  const cleanupTrackListenersRef = useRef<(() => void) | null>(null)
   const cameraRequestRef = useRef(false)
   const requestIdRef = useRef(0)
   const isMountedRef = useRef(false)
-  const [cameraStatus, setCameraStatus] = useState<'idle' | 'requesting' | 'live'>('idle')
+  const [cameraState, dispatch] = useReducer(cameraReducer, initialCameraState)
 
   const isRequestStale = (requestId: number) => {
     return !isMountedRef.current || requestId !== requestIdRef.current
   }
 
   const clearActiveStream = useCallback(() => {
+    if (cleanupTrackListenersRef.current) {
+      cleanupTrackListenersRef.current()
+      cleanupTrackListenersRef.current = null
+    }
+
     if (streamRef.current) {
       stopStreamTracks(streamRef.current)
       streamRef.current = null
@@ -31,16 +45,49 @@ function App() {
     }
   }, [])
 
-  const startCamera = async () => {
+  const attachTrackEndedListeners = (stream: MediaStream) => {
+    const tracks = stream.getTracks()
+
+    const handleTrackEnded = () => {
+      if (!isMountedRef.current || streamRef.current !== stream) {
+        return
+      }
+
+      clearActiveStream()
+      dispatch({ type: 'TRACK_ENDED' })
+    }
+
+    for (const track of tracks) {
+      track.addEventListener('ended', handleTrackEnded)
+    }
+
+    return () => {
+      for (const track of tracks) {
+        track.removeEventListener('ended', handleTrackEnded)
+      }
+    }
+  }
+
+  const requestCameraStream = async (actionType: 'REQUEST_START' | 'RETRY_START') => {
     if (cameraRequestRef.current || streamRef.current) return
+
+    dispatch({ type: actionType })
+
+    const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined
+    if (!hasGetUserMedia(mediaDevices)) {
+      dispatch({
+        type: 'REQUEST_FAILED',
+        message: CAMERA_UNAVAILABLE_MESSAGE,
+      })
+      return
+    }
 
     cameraRequestRef.current = true
     requestIdRef.current += 1
     const currentRequestId = requestIdRef.current
-    setCameraStatus('requesting')
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await mediaDevices.getUserMedia({
         video: true,
       })
 
@@ -49,23 +96,38 @@ function App() {
         return
       }
 
+      const tracks = stream.getTracks()
+      if (tracks.length === 0 || tracks.some((track) => track.readyState === 'ended')) {
+        stopStreamTracks(stream)
+        dispatch({
+          type: 'REQUEST_FAILED',
+          message: CAMERA_ENDED_MESSAGE,
+        })
+        return
+      }
+
       if (!videoRef.current) {
         stopStreamTracks(stream)
-        setCameraStatus('idle')
+        dispatch({ type: 'STOP' })
         return
       }
 
       clearActiveStream()
       streamRef.current = stream
+      cleanupTrackListenersRef.current = attachTrackEndedListeners(stream)
       videoRef.current.srcObject = stream
-      setCameraStatus('live')
+      dispatch({ type: 'STREAM_READY' })
     } catch (error) {
       if (isRequestStale(currentRequestId)) {
         return
       }
 
-      setCameraStatus('idle')
-      console.error('camera access error:', error)
+      const message = getCameraErrorMessage(error)
+      console.error('Camera error:', message, error)
+      dispatch({
+        type: 'REQUEST_FAILED',
+        message,
+      })
     } finally {
       if (currentRequestId === requestIdRef.current) {
         cameraRequestRef.current = false
@@ -73,11 +135,19 @@ function App() {
     }
   }
 
+  const startCamera = () => {
+    void requestCameraStream('REQUEST_START')
+  }
+
+  const retryCamera = () => {
+    void requestCameraStream('RETRY_START')
+  }
+
   const stopCamera = () => {
     requestIdRef.current += 1
     cameraRequestRef.current = false
     clearActiveStream()
-    setCameraStatus('idle')
+    dispatch({ type: 'STOP' })
   }
 
   useEffect(() => {
@@ -91,31 +161,45 @@ function App() {
     }
   }, [clearActiveStream])
 
+  const isError = cameraState.status === 'error'
+  const isRequestingOrLive =
+    cameraState.status === 'requesting' || cameraState.status === 'live'
+
   return (
     <main className="app-shell">
       <header className="topbar">
         <h1>Air Canvas</h1>~
-        <span><p>Camera Status: {cameraStatus}</p></span>
+        <p className="camera-status" role="status" aria-live="polite">
+          Camera Status: {cameraState.status}
+        </p>
       </header>
 
       <div className="workspace">
-        <aside className="sidebar">
+        <aside className="sidebar" aria-busy={cameraState.status === 'requesting'}>
           <h2>Workspace</h2>
           <p>Camera controls will appear here.</p>
-          <button
-            type="button"
-            onClick={startCamera}
-            disabled={cameraStatus === 'requesting' || cameraStatus === 'live'}
-          >
-            start camera
-          </button>
-          <button
-            type="button"
-            onClick={stopCamera}
-            disabled={cameraStatus === 'idle'}
-          >
-            stop camera
-          </button>
+          <div className="camera-controls">
+            <button
+              type="button"
+              onClick={isError ? retryCamera : startCamera}
+              disabled={isRequestingOrLive}
+            >
+              {isError ? 'retry camera' : 'start camera'}
+            </button>
+            <button
+              type="button"
+              onClick={stopCamera}
+              disabled={!isRequestingOrLive}
+            >
+              stop camera
+            </button>
+          </div>
+
+          {cameraState.errorMessage && (
+            <div className="camera-error" role="alert">
+              <p>{cameraState.errorMessage}</p>
+            </div>
+          )}
         </aside>
 
         <section className="studio">
