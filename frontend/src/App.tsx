@@ -12,7 +12,13 @@ function App() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const cameraRequestRef = useRef(false)
+  const requestIdRef = useRef(0)
+  const isMountedRef = useRef(false)
   const [cameraStatus, setCameraStatus] = useState<'idle' | 'requesting' | 'live'>('idle')
+
+  const isRequestStale = (requestId: number) => {
+    return !isMountedRef.current || requestId !== requestIdRef.current
+  }
 
   const clearActiveStream = useCallback(() => {
     if (streamRef.current) {
@@ -29,12 +35,19 @@ function App() {
     if (cameraRequestRef.current || streamRef.current) return
 
     cameraRequestRef.current = true
+    requestIdRef.current += 1
+    const currentRequestId = requestIdRef.current
     setCameraStatus('requesting')
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: true,
       })
+
+      if (isRequestStale(currentRequestId)) {
+        stopStreamTracks(stream)
+        return
+      }
 
       if (!videoRef.current) {
         stopStreamTracks(stream)
@@ -47,20 +60,33 @@ function App() {
       videoRef.current.srcObject = stream
       setCameraStatus('live')
     } catch (error) {
+      if (isRequestStale(currentRequestId)) {
+        return
+      }
+
       setCameraStatus('idle')
       console.error('camera access error:', error)
     } finally {
-      cameraRequestRef.current = false
+      if (currentRequestId === requestIdRef.current) {
+        cameraRequestRef.current = false
+      }
     }
   }
 
   const stopCamera = () => {
+    requestIdRef.current += 1
+    cameraRequestRef.current = false
     clearActiveStream()
     setCameraStatus('idle')
   }
 
   useEffect(() => {
+    isMountedRef.current = true
+
     return () => {
+      isMountedRef.current = false
+      requestIdRef.current += 1
+      cameraRequestRef.current = false
       clearActiveStream()
     }
   }, [clearActiveStream])
@@ -86,7 +112,7 @@ function App() {
           <button
             type="button"
             onClick={stopCamera}
-            disabled={cameraStatus !== 'live'}
+            disabled={cameraStatus === 'idle'}
           >
             stop camera
           </button>
