@@ -1,5 +1,5 @@
 import './App.css'
-import { useCallback, useEffect, useReducer, useRef } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import {
   CAMERA_ENDED_MESSAGE,
   CAMERA_UNAVAILABLE_MESSAGE,
@@ -8,6 +8,11 @@ import {
   hasGetUserMedia,
   initialCameraState,
 } from './cameraState'
+
+interface VideoDimensions {
+  width: number
+  height: number
+}
 
 function stopStreamTracks(stream: MediaStream) {
   const tracks = stream.getTracks()
@@ -19,6 +24,7 @@ function stopStreamTracks(stream: MediaStream) {
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
+  const [videoDimensions, setVideoDimensions] = useState<VideoDimensions | null>(null)
   const cleanupTrackListenersRef = useRef<(() => void) | null>(null)
   const cameraRequestRef = useRef(false)
   const requestIdRef = useRef(0)
@@ -54,6 +60,7 @@ function App() {
       }
 
       clearActiveStream()
+      setVideoDimensions(null)
       dispatch({ type: 'TRACK_ENDED' })
     }
 
@@ -72,6 +79,7 @@ function App() {
     if (cameraRequestRef.current || streamRef.current) return
 
     dispatch({ type: actionType })
+    setVideoDimensions(null)
 
     const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined
     if (!hasGetUserMedia(mediaDevices)) {
@@ -147,7 +155,19 @@ function App() {
     requestIdRef.current += 1
     cameraRequestRef.current = false
     clearActiveStream()
+    setVideoDimensions(null)
     dispatch({ type: 'STOP' })
+  }
+  const handleLoadedMetadata = () => {
+    const video = videoRef.current
+    if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      return
+    }
+
+    setVideoDimensions({
+      width: video.videoWidth,
+      height: video.videoHeight,
+    })
   }
 
   useEffect(() => {
@@ -194,6 +214,12 @@ function App() {
               stop camera
             </button>
           </div>
+          <p className="video-meta">
+            Video Size:{' '}
+            {videoDimensions
+              ? `${videoDimensions.width} x ${videoDimensions.height}`
+              : 'Not loaded'}
+          </p>
 
           {cameraState.errorMessage && (
             <div className="camera-error" role="alert">
@@ -205,7 +231,14 @@ function App() {
         <section className="studio">
           <h2>Camera Preview</h2>
           <div className="camera-stage">
-            <video ref={videoRef} autoPlay playsInline muted />
+            <video
+              ref={videoRef}
+              className="camera-video"
+              onLoadedMetadata={handleLoadedMetadata}
+              autoPlay
+              playsInline
+              muted
+            />
           </div>
         </section>
       </div>
